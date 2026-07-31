@@ -19,7 +19,7 @@ docs/               RAG_SPEC.md, CORPUS_AUDIT.md, PLAN.md
 ../knowledge_base/  the PyTOUGH Markdown corpus (read-only input, NOT part of this repo)
 ```
 
-The knowledge base lives in the sibling directory `../knowledge_base/` and is treated as read-only. The `../flowise/` project is out of scope.
+The knowledge base lives in the sibling directory `../knowledge_base/` and is treated as read-only.
 
 ## Setup
 
