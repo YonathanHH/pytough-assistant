@@ -1,7 +1,26 @@
+# --- Node / Next ---
+node_modules/
+.next/
+out/
+next-env.d.ts
+*.tsbuildinfo
+
+# --- Secrets ---
 .env
+.env.local
+
+# --- Generated index, vision cache, model cache ---
+data/
+.cache/
+
+# --- Legacy Python ---
 .venv/
 .chroma/
 __pycache__/
 *.pyc
 .pytest_cache/
 .ruff_cache/
+
+# --- OS ---
+.DS_Store
+Thumbs.db

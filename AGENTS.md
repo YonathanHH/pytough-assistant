@@ -1,60 +1,88 @@
 # PyTOUGH Assistant
 
 ## Goal
-Build a local RAG chatbot that helps geothermal researchers use PyTOUGH.
-It answers only from the approved knowledge base and must show sources.
+A citation-first RAG coding assistant that helps geothermal researchers write PyTOUGH scripts.
+It answers only from the indexed knowledge base and must show the page behind every claim.
 
-## Status
-Ingestion and retrieval are implemented and working (`src/`, tests, `.chroma/`
-index, cosine HNSW space; `python -m src.retrieve "..."` read-only inspection).
-Local answer generation via Ollama is built (`src/generator.py`; `python -m src.generate "..."`)
-and returns structured `answer / citations / confidence / insufficient_evidence`
-with retrieval, generation, and grounding refusal gates. The **default answer
-provider is the Google Gemini API** (`src/gemini.py`, key from `GEMINI_API_KEY`
-env or `.env`); Ollama remains available via `--provider ollama` or the sidebar
-provider selector. The Streamlit UI is built (`app.py`; `streamlit run app.py`).
-Spec: `docs/RAG_SPEC.md`; retrieval debugging: `docs/RETRIEVAL_DEBUGGING.md`;
-Gemini migration: `docs/GEMINI_MIGRATION_PLAN.md`.
-
-## Technology
-- Python 3.11 (use `uv`; `python -m venv` is broken on this machine — no ensurepip)
-- Streamlit UI (planned)
-- Ollama for embeddings (`nomic-embed-text`, already pulled) and local chat
-- Google Gemini API (default chat provider; key from `GEMINI_API_KEY` env or `.env`)
-- ChromaDB persistent local vector store in `.chroma/` (git-ignored)
-- pytest, ruff, and black
-
-## Safety and answer rules
-- Do not invent PyTOUGH functions, parameters, file formats, or TOUGH2 results.
-- Retrieve sources before answering.
-- Cite each answer with filename, section, page when available, and chunk ID.
-- If retrieval is weak, say: "I could not verify that from the available PyTOUGH knowledge base."
-- Clearly distinguish documented API usage from inferred troubleshooting advice.
-- Never execute user-provided Python or TOUGH2 input files.
-- Generated code examples must include a brief explanation and a source citation.
-
-## Corpus facts (read-only input)
-- The raw docs live in the **sibling** `../knowledge_base/` (92 Markdown files); there is no `data/raw/` yet. Default raw dir resolution: `PYTOUGH_RAW_DIR` > `<root>/data/raw` if present > sibling `knowledge_base`.
-- All corpus files are CRLF — normalize to LF before parsing/hashing.
-- YAML frontmatter exists only in `glossary/` and `workflow/`; elsewhere title comes from the first H1.
-- `glossary/012_LISTING_File.md` and `listing/001_What_is_a_LISTING_File.md` share the H1 "What is a LISTING File?" — never dedup by title.
-- `workflow/*.md` headings are disordered (`## Problem` then `# Goal`, `# Step N`); the chunker tolerates this.
-- `source_code/*.md` are raw Python source, excluded from ingestion by default (`--include-source-code` to add).
+## Stack
+- TypeScript, Next.js 16 (App Router), React 19, Tailwind v4. Package manager: **pnpm**.
+- Generation: OpenRouter, `nvidia/nemotron-3-super-120b-a12b:free`.
+- Vision (PDF page OCR + chat image uploads): `nvidia/nemotron-nano-12b-v2-vl:free`.
+- Embeddings: local ONNX via `@huggingface/transformers`, `Xenova/bge-small-en-v1.5` (384d).
+- Storage: **LanceDB**, embedded, under `data/lancedb/` — tables `chunks` and `memory`.
+  No server, no Docker. `data/index/manifest.json` holds ingest metadata.
+- Memory: past exchanges embedded and recalled semantically (`src/lib/memory/`).
+- Tests: vitest. Lint/typecheck: `tsc --noEmit`.
 
 ## Commands
-- Environment: `uv venv --python 3.11 .venv && source .venv/bin/activate && uv pip install -r requirements.txt`
-- Ingest: `python -m src.ingest --reset` (add `--include-source-code` to include raw source)
-- Retrieve inspect: `python -m src.retrieve "QUESTION"` (read-only; NO_EVIDENCE exit 1)
-- Generate answer: `python -m src.generate "QUESTION"` (retrieve + Gemini API; `--provider ollama` for local; refusal exit 1; `--json` for structured output)
-- Test: `pytest -q`
-- Lint: `ruff check .`
-- Format: `black .`
-- Run app: `streamlit run app.py` (requires Ollama running + ingested index)
+- Install: `pnpm install`
+- Build the index: `pnpm ingest` (see `--help`; safe to re-run, vision results are cached)
+- Run: `pnpm dev` → http://localhost:3000
+- Ask from the CLI: `pnpm ask "QUESTION"`, or `pnpm ask --retrieval-only "..."` to inspect
+  retrieval without a model call
+- Tune the refusal gate: `pnpm calibrate` (exits non-zero if any query lands on the wrong side)
+- Inspect or clear memory: `GET`/`DELETE /api/memory` (optional `?sessionId=`)
+- Test: `pnpm test` · Typecheck: `pnpm typecheck` · Production build: `pnpm build`
+
+## Corpus facts (read-only input)
+- `knowledge-base/` holds two PDFs and is **never modified**.
+- `pytough-readthedocs-io-en-latest.pdf` (140 pp) is born-digital with a clean text layer.
+- `tough2_documentation.pdf` (209 pp, LBNL-43134) is a **scan**. Its OCR text layer is damaged
+  (`T ABLE OF CONTENTS`, shredded table columns) and its page images are **JBIG2-compressed** —
+  pdfjs needs `wasmUrl` pointing at `pdfjs-dist/wasm/` or every page renders blank. This is
+  wired up in `src/lib/pdf/extract.ts`; do not remove it.
+- Page quality is graded in `src/lib/pdf/quality.ts`. Thresholds were set against these two
+  PDFs; `tests/quality.test.ts` pins the behaviour with faithful samples of both.
+- Roughly 551 chunks over 349 pages at the current settings.
+
+## Safety and answer rules
+- Never invent PyTOUGH functions, parameters, file formats, or TOUGH2 results.
+- Retrieve before answering; the evidence gate must be able to refuse.
+- Cite filename, page, section, and chunk ID.
+- Weak retrieval must produce: "I could not verify that from the available PyTOUGH knowledge
+  base."
+- Distinguish documented API usage from inferred troubleshooting advice (`Inferred:`).
+- Never execute user-provided Python or TOUGH2 input files, and never claim to have.
+- Generated code examples must include a brief explanation and a citation.
+- These rules live in `src/lib/chat/prompt.ts` and are pinned by `tests/prompt.test.ts`. Change
+  them there, not ad hoc.
+
+## Memory rules
+- Memory is **context, never evidence**. A recalled exchange is past model output, not a manual
+  page. It must never be rendered in the citable `[S1] source="..." page=N` format — one
+  hallucination would otherwise be laundered into a citation and recalled forever.
+  `tests/memory.test.ts` asserts this; do not relax it.
+- `MEMORY_MIN_SCORE` (0.72) is intentionally stricter than `RETRIEVAL_MIN_SCORE` (0.62).
+- `remember()` must never throw into the request path, and only stores complete answers.
+
+## Things that will bite you
+- **Retrieval thresholds are model-specific.** `RETRIEVAL_MIN_SCORE` is 0.62 because bge-small
+  compresses cosines into a narrow high band; unrelated text still scores ~0.5. If you change
+  `EMBEDDING_MODEL`, the chunker, or the corpus, re-run `pnpm calibrate` — a stale threshold
+  silently breaks either refusal or recall.
+- **pnpm build approvals** live in `pnpm-workspace.yaml` under `allowBuilds`. Without them
+  `onnxruntime-node` and `sharp` skip their postinstall and embeddings fall back to lexical-only.
+- **Vision budget.** Free models allow ~20 req/min and a daily cap. `pnpm ingest` defaults to
+  60 vision calls per run and caches every transcription by page-render hash under
+  `data/cache/vision/`. Never clear that cache casually — it is real API budget.
+- **pdfjs is v6.** `getDocument()` returns a loading task that owns the worker (`task.destroy()`,
+  not `doc.destroy()`), and `page.render()` requires an explicit `canvas: null` when passing a
+  bare 2D context.
+- **LanceDB returns cosine *distance*; this project speaks cosine *similarity*.**
+  `similarity = 1 - distance`, converted in exactly one place (`toSimilarity` in
+  `src/lib/db/lance.ts`). Getting this backwards silently inverts the evidence gate.
+  Vector search must go through `table.query().nearestTo(v).distanceType("cosine")` —
+  `table.search(v)` returns an untyped union that has no `distanceType`.
+- **`apache-arrow` is a peer dependency of LanceDB** and must stay pinned within
+  `>=15.0.0 <=18.1.0`.
+- `serverExternalPackages` in `next.config.ts` keeps the native/ONNX packages out of the bundle.
+  Removing an entry breaks the route handlers at runtime, not at build time.
 
 ## Working process
-- Before implementation, write or update docs/PLAN.md and docs/RAG_SPEC.md.
+- Update `docs/ARCHITECTURE.md` when the pipeline shape changes.
 - Work in one small vertical slice at a time.
-- Add or update tests for all ingestion, retrieval, and source-citation changes.
-- Never modify `../knowledge_base/`; it is the read-only source.
-- `../flowise/` is out of scope — do not edit, delete, move, or depend on it.
+- Add or update tests for ingestion, retrieval, prompt, and streaming changes.
+- Never modify `knowledge-base/`; it is the read-only source.
+- `legacy-python/` is the previous Streamlit implementation, kept for reference. Do not extend
+  it and do not depend on it.
 - Ask before adding paid APIs, cloud services, or large dependencies.

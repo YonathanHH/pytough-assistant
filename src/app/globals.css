@@ -1,0 +1,73 @@
+@import "tailwindcss";
+
+/*
+ * Palette is defined once here as CSS variables and consumed through Tailwind's
+ * `--color-*` theme namespace, so `bg-surface`, `text-muted` etc. work everywhere and
+ * the dark variant is a single block rather than a `dark:` prefix on every element.
+ */
+@theme {
+  --color-canvas: #f7f7f5;
+  --color-surface: #ffffff;
+  --color-surface-2: #f0efeb;
+  --color-border: #e2e0da;
+  --color-ink: #1c1b19;
+  --color-muted: #6b6862;
+  --color-accent: #b4530a;
+  --color-accent-soft: #fdf1e6;
+  --color-code-bg: #1e1d1b;
+  --color-warn: #8a5a00;
+  --color-warn-soft: #fdf4e0;
+
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  @theme {
+    --color-canvas: #171614;
+    --color-surface: #201f1c;
+    --color-surface-2: #2a2825;
+    --color-border: #38352f;
+    --color-ink: #eceae5;
+    --color-muted: #a39e95;
+    --color-accent: #e8944a;
+    --color-accent-soft: #2e2118;
+    --color-code-bg: #121110;
+    --color-warn: #e3b25c;
+    --color-warn-soft: #2b2418;
+  }
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Thin scrollbars so the evidence panel does not dominate the layout. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border) transparent;
+}
+
+@keyframes caret-blink {
+  0%, 45% { opacity: 1; }
+  55%, 100% { opacity: 0; }
+}
+
+.streaming-caret::after {
+  content: "";
+  display: inline-block;
+  width: 0.5ch;
+  height: 1em;
+  margin-left: 1px;
+  vertical-align: text-bottom;
+  background: currentColor;
+  animation: caret-blink 1.1s steps(1) infinite;
+}
