@@ -22,9 +22,10 @@ pnpm dev                  # http://localhost:3000
 
 ## What it does
 
-- **Hybrid retrieval.** Local vector search (`bge-small-en-v1.5`, ONNX, in-process) fused with
-  BM25 so that both *"how do I read simulation output over time"* and *"`t2listing.history`"*
-  find the right page.
+- **Hybrid retrieval, LLM-reranked.** Local vector search (`bge-small-en-v1.5`, ONNX, in-process)
+  fused with BM25 so that both *"how do I read simulation output over time"* and
+  *"`t2listing.history`"* find the right page, then an LLM reorders the top candidates by
+  whether they actually answer the question — see [Reranking](#reranking).
 - **Vision OCR for the scanned manual.** `tough2_documentation.pdf` is a scan whose OCR text
   layer is visibly damaged. Ingestion grades every page and re-reads the bad ones with a free
   vision model, caching each transcription so budget is never spent twice.
@@ -174,7 +175,7 @@ non-zero if any query is on the wrong side of the gate, so it works in CI.
 ## Verification
 
 ```bash
-pnpm test        # 77 unit tests, no network, no API key
+pnpm test        # 93 unit tests, no network, no API key
 ```
 
 ```bash
@@ -191,7 +192,7 @@ src/components/         chat UI
 src/lib/db/             LanceDB connection and schemas
 src/lib/pdf/            text extraction, quality grading, page rendering
 src/lib/ingest/         pipeline, chunker, vision OCR
-src/lib/retrieval/      embeddings, BM25, store, hybrid search
+src/lib/retrieval/      embeddings, BM25, store, hybrid search, reranking
 src/lib/memory/         conversation memory
 src/lib/chat/           citation-first prompt, streaming orchestration
 knowledge-base/         source PDFs (read-only)
@@ -210,15 +211,39 @@ problem, the free-tier budget, and the anti-hallucination design.
 - Never executes, and never claims to have executed, Python or a TOUGH2 model.
 - Evidence from a damaged OCR page is flagged so you can check the original.
 
+## Reranking
+
+RRF ranks by retrieval *agreement*, not by whether a passage actually contains the answer — both
+the dense and lexical retriever can equally like the prose describing an API and the page holding
+its real signature, so RRF has no way to prefer one over the other. Once a question passes the
+evidence gate, an LLM (`OPENROUTER_RERANK_MODEL`, a fast free Nemotron model) reads the actual
+question against each of the top `RERANK_CANDIDATES` fused chunks and re-scores them 0-5, and that
+score — not the fusion rank — decides the final `RETRIEVAL_TOP_K`. The score is visible per
+citation in the UI.
+
+It is on by default (`RERANK_ENABLED=1`) and costs one extra model call and roughly 3-5 seconds
+before the citation panel appears — reranking runs *before* the `sources` event, so unlike plain
+retrieval it delays that first render. Set `RERANK_ENABLED=0` to skip it and fall back to plain
+RRF order if that latency is not worth it for your use.
+
+**What it fixes, and what it does not.** Reranking can only reorder chunks that retrieval already
+put in the candidate pool — it has no way to promote a chunk that never made it in. Verified case:
+asked for a per-block listing-file time series, the true `history(selection, short=True,
+start_datetime=None)` signature on p.107 sits at dense rank ~54 and lexical rank ~24 — outside any
+candidate window short of ~60, deep enough that even a widened pool didn't surface it in testing.
+That is a **retrieval recall** problem (the chunk isn't found at all), not a **ranking** problem
+(the chunk is found but ranked low), and reranking is built for the second, not the first.
+Reranking does measurably fix the second: on a verified query, it correctly demoted a
+tangentially-related page from rank 1 to rank 3 and promoted a more substantive one to rank 1,
+scoring the demoted page 1/5 and the promoted one 5/5. Recall failures need a different fix —
+a bigger candidate window, better chunk boundaries, or a stronger embedder — and are still open.
+
 ## Limitations and known gaps
 
 - Only knows what is in `knowledge-base/`. Two PDFs, 349 pages — PyTOUGH 1.6.6 and TOUGH2 v2.0.
-- **Retrieval sometimes ranks surrounding prose above the API signature it describes.** Asked for
-  a listing-file time series, retrieval returned the neighbouring sections but not p.107, which
-  holds the actual `history(selection, short=True, start_datetime=None)` signature — so the
-  answer used `history()` with no arguments. The citations are what let you catch this. A
-  cross-encoder reranker over the top 30 candidates is the fix and the biggest accuracy win still
-  on the table; it costs another local model, so it has not been added unasked.
+- **Retrieval recall, not just ranking, can miss the right chunk entirely** when a passage embeds
+  poorly against natural-language questions (a bare API signature is the common case). Reranking
+  (above) fixes ranking; this is a different, still-open problem — see the p.107 example above.
 - Free models are rate-limited; heavy use will hit 429s, which the client retries with backoff.
 - The chat transcript lives in browser memory and is lost on reload. Memory is not.
 - Ingest needs to have run at least once; the app tells you if it has not.

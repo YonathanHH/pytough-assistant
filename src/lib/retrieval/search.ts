@@ -1,15 +1,17 @@
 import { loadConfig } from "../config";
 import type { Chunk, Confidence, ScoredChunk } from "../types";
 import { embedQuery } from "./embeddings";
+import { rerank } from "./rerank";
 import { loadIndex } from "./store";
 
 /**
- * Hybrid retrieval: dense cosine + BM25, fused with Reciprocal Rank Fusion, then gated.
+ * Hybrid retrieval: dense cosine + BM25, fused with Reciprocal Rank Fusion, gated,
+ * then optionally reranked by an LLM reading the actual question.
  *
- * RRF is used rather than a weighted score blend because the two scales are not
- * comparable — cosine lives in [-1, 1] and BM25 is unbounded and corpus-dependent.
- * RRF only reads *ranks*, so it needs no calibration and cannot be broken by one
- * retriever producing unusually large raw scores for a particular query.
+ * RRF is used for fusion rather than a weighted score blend because the two scales
+ * are not comparable — cosine lives in [-1, 1] and BM25 is unbounded and
+ * corpus-dependent. RRF only reads *ranks*, so it needs no calibration and cannot be
+ * broken by one retriever producing unusually large raw scores for a particular query.
  */
 
 /** Standard RRF damping. Larger values flatten the contribution of top ranks. */
@@ -31,12 +33,18 @@ export interface RetrievalResult {
   dense: boolean;
   bestDense: number;
   bestLexical: number;
+  /** True when an LLM reranker actually reordered `results`. */
+  reranked: boolean;
 }
 
-export async function retrieve(query: string): Promise<RetrievalResult> {
+export interface RetrieveOptions {
+  signal?: AbortSignal;
+}
+
+export async function retrieve(query: string, options: RetrieveOptions = {}): Promise<RetrievalResult> {
   const config = loadConfig();
   const index = await loadIndex();
-  const candidates = Math.max(config.RETRIEVAL_CANDIDATES, config.RETRIEVAL_TOP_K);
+  const candidateCount = Math.max(config.RETRIEVAL_CANDIDATES, config.RETRIEVAL_TOP_K);
 
   // Dense and lexical are independent, so run them concurrently. Dense is a LanceDB
   // round trip plus an embed; lexical may have to build the BM25 index on a cold
@@ -45,9 +53,9 @@ export async function retrieve(query: string): Promise<RetrievalResult> {
     (async () => {
       if (!index.hasVectors) return [];
       const vector = await embedQuery(query);
-      return vector ? index.searchDense(vector, candidates) : [];
+      return vector ? index.searchDense(vector, candidateCount) : [];
     })(),
-    index.searchLexical(query, candidates),
+    index.searchLexical(query, candidateCount),
   ]);
 
   const denseRan = index.hasVectors && denseHits.length > 0;
@@ -79,29 +87,72 @@ export async function retrieve(query: string): Promise<RetrievalResult> {
   addRanks(denseHits.map((h) => h.chunk.id));
   addRanks(lexicalHits.map((h) => h.chunk.id));
 
-  const results: ScoredChunk[] = [...fused.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, config.RETRIEVAL_TOP_K)
-    .flatMap(([id, score]) => {
-      const chunk = chunks.get(id);
-      if (!chunk) return [];
-      return [{ chunk, score, dense: denseScores.get(id), lexical: lexicalScores.get(id) }];
-    });
+  const fusedRanked = [...fused.entries()].sort((a, b) => b[1] - a[1]);
+
+  const toScoredChunk = ([id, score]: [string, number]): ScoredChunk | null => {
+    const chunk = chunks.get(id);
+    if (!chunk) return null;
+    return { chunk, score, dense: denseScores.get(id), lexical: lexicalScores.get(id) };
+  };
 
   // --- gate ---
   // Refuse when neither retriever found anything convincing. When dense is unavailable
-  // the lexical hit has to carry the decision on its own.
+  // the lexical hit has to carry the decision on its own. This reads only the raw
+  // dense/BM25 scores, never the reranker — the gate is calibrated against those
+  // (`pnpm calibrate`), and folding a second, differently-calibrated model into a
+  // refusal decision would need its own calibration pass.
   const denseOk = denseRan && bestDense >= config.RETRIEVAL_MIN_SCORE;
   const lexicalOk = bestLexical >= STRONG_LEXICAL;
-  const insufficient = results.length === 0 || (!denseOk && !lexicalOk);
+  const insufficient = fusedRanked.length === 0 || (!denseOk && !lexicalOk);
+
+  if (insufficient) {
+    return {
+      results: fusedRanked.slice(0, config.RETRIEVAL_TOP_K).flatMap((e) => toScoredChunk(e) ?? []),
+      insufficient: true,
+      confidence: "low",
+      dense: denseRan,
+      bestDense,
+      bestLexical,
+      reranked: false,
+    };
+  }
+
+  // --- rerank ---
+  // Only spent on questions that are actually going to be answered — reranking a
+  // refusal would be a wasted model call.
+  let results: ScoredChunk[];
+  let reranked = false;
+
+  if (config.RERANK_ENABLED) {
+    const pool = fusedRanked
+      .slice(0, Math.max(config.RERANK_CANDIDATES, config.RETRIEVAL_TOP_K))
+      .flatMap((e) => toScoredChunk(e) ?? []);
+
+    const scores = await rerank(query, pool.map((r) => r.chunk), { signal: options.signal });
+
+    if (scores) {
+      reranked = true;
+      results = pool
+        .map((entry) => ({ ...entry, rerank: scores.get(entry.chunk.id)?.score }))
+        // A chunk the reranker did not score (should not happen, but the parser is
+        // defensive) sinks to the bottom rather than keeping an unjudged top slot.
+        .sort((a, b) => (b.rerank ?? -1) - (a.rerank ?? -1))
+        .slice(0, config.RETRIEVAL_TOP_K);
+    } else {
+      results = pool.slice(0, config.RETRIEVAL_TOP_K);
+    }
+  } else {
+    results = fusedRanked.slice(0, config.RETRIEVAL_TOP_K).flatMap((e) => toScoredChunk(e) ?? []);
+  }
 
   return {
     results,
-    insufficient,
+    insufficient: false,
     confidence: gradeConfidence(bestDense, bestLexical, denseRan, results),
     dense: denseRan,
     bestDense,
     bestLexical,
+    reranked,
   };
 }
 

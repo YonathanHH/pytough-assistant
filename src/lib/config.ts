@@ -51,6 +51,29 @@ const EnvSchema = z.object({
   /** How many candidates each retriever contributes before fusion. */
   RETRIEVAL_CANDIDATES: numeric(30),
 
+  /**
+   * LLM reranking of the fused candidates before the top K is cut.
+   *
+   * RRF ranks by retrieval agreement, not by whether a passage actually contains the
+   * answer — it can rank the prose *around* an API signature above the signature
+   * itself, because both retrievers like the surrounding paragraph just as much. A
+   * verified case on this corpus: asked how to pull a per-block time series from a
+   * listing file, retrieval ranked general `history()` discussion above p.107, which
+   * holds the real `history(selection, short=True, start_datetime=None)` signature —
+   * so the generated code called `history()` with no arguments. Reranking re-scores
+   * the top RETRIEVAL_CANDIDATES with a model reading the actual question, not just
+   * embedding proximity.
+   */
+  /** On by default — set to "0" to fall back to plain RRF ranking. */
+  RERANK_ENABLED: z
+    .string()
+    .optional()
+    .transform((v) => v !== "0" && v !== "false"),
+  /** Fast free model. Reranking must not become the slow part of every question. */
+  OPENROUTER_RERANK_MODEL: z.string().default("nvidia/nemotron-3-nano-30b-a3b:free"),
+  /** How many fused candidates are sent to the reranker. */
+  RERANK_CANDIDATES: numeric(16),
+
   /** How many past exchanges are recalled from memory and shown as context. */
   MEMORY_TOP_K: numeric(3),
   /**

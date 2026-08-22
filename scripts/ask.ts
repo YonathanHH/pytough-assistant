@@ -46,6 +46,7 @@ async function main() {
         `dense=${result.dense ? result.bestDense.toFixed(3) : "n/a"}  ` +
           `bm25=${result.bestLexical.toFixed(2)}  ` +
           `confidence=${result.confidence}  ` +
+          `reranked=${result.reranked}  ` +
           `${result.insufficient ? "INSUFFICIENT" : "ok"}\n`,
       );
       result.results.forEach((r, i) => {
@@ -54,7 +55,8 @@ async function main() {
             `${r.chunk.degraded ? "  (degraded)" : ""}`,
         );
         console.log(
-          `      rrf=${r.score.toFixed(4)} dense=${r.dense?.toFixed(3) ?? "-"} bm25=${r.lexical?.toFixed(2) ?? "-"}`,
+          `      rrf=${r.score.toFixed(4)} dense=${r.dense?.toFixed(3) ?? "-"} bm25=${r.lexical?.toFixed(2) ?? "-"}` +
+            `${r.rerank !== undefined ? ` rerank=${r.rerank.toFixed(1)}` : ""}`,
         );
         console.log(`      ${r.chunk.text.replace(/\s+/g, " ").slice(0, 160)}...\n`);
       });

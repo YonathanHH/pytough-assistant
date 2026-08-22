@@ -47,6 +47,7 @@ export function toCitations(results: ScoredChunk[]): Citation[] {
     score: result.score,
     degraded: result.chunk.degraded,
     excerpt: result.chunk.text,
+    rerank: result.rerank,
   }));
 }
 

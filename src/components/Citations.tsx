@@ -73,6 +73,14 @@ export function Citations({
                     {citation.source} · p.{citation.page}
                   </span>
                 </span>
+                {citation.rerank !== undefined && (
+                  <span
+                    className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-muted"
+                    title="Relevance score from the LLM reranker (0-5) — how directly this passage answers the question, not just how it embeds."
+                  >
+                    {citation.rerank.toFixed(1)}/5
+                  </span>
+                )}
                 {citation.degraded && (
                   <span
                     className="shrink-0 rounded bg-warn-soft px-1.5 py-0.5 text-[10px] font-medium text-warn"

@@ -48,6 +48,8 @@ export interface ScoredChunk {
   dense?: number;
   /** Raw BM25 score. */
   lexical?: number;
+  /** 0-5 relevance from the LLM reranker, when reranking ran and judged this chunk. */
+  rerank?: number;
 }
 
 export interface IndexManifest {
@@ -75,6 +77,8 @@ export interface Citation {
   degraded: boolean;
   /** Chunk text, so the UI can show the evidence that produced the answer. */
   excerpt: string;
+  /** 0-5 LLM relevance score, present only when the reranker judged this chunk. */
+  rerank?: number;
 }
 
 export type Confidence = "high" | "medium" | "low";

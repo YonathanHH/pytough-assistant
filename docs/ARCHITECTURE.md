@@ -135,7 +135,42 @@ slower to the faster for nothing.
 The fused list is then **gated**: if the best dense score is below `RETRIEVAL_MIN_SCORE` and
 BM25 also found no strong lexical hit, the API reports `insufficient_evidence` and the
 generation model is never called. Refusing costs nothing; a confident wrong answer costs a
-researcher a day. The threshold is measured, not guessed — see `pnpm calibrate`.
+researcher a day. The threshold is measured, not guessed — see `pnpm calibrate`. The gate reads
+only the raw dense/BM25 scores, deliberately never the reranker below — it is calibrated against
+those two numbers, and folding a third, differently-calibrated model into a refusal decision
+would need its own calibration pass.
+
+### 4.1 Reranking — `src/lib/retrieval/rerank.ts`
+
+RRF ranks by retrieval *agreement*, not by whether a passage actually contains the answer. Both
+retrievers can equally favour the prose describing an API and the page holding the API's real
+signature — a paragraph explaining `history()` and the line `history(selection, short=True,
+start_datetime=None)` are both "about `history()`" to a fusion score. Once a question clears the
+gate, the top `RERANK_CANDIDATES` fused chunks are sent to an LLM (`OPENROUTER_RERANK_MODEL`, a
+fast free model) that reads the actual question against each chunk and scores it 0-5; that score,
+not the fusion rank, decides the final `RETRIEVAL_TOP_K`.
+
+**Reranking fixes ranking, not recall.** It can only reorder chunks retrieval already put in the
+pool — it has no way to promote a chunk that never made it in. Verified on this corpus: for a
+listing-file time-series question, the chunk holding the actual signature sits at dense rank ~54
+and lexical rank ~24, outside any candidate window short of ~60 — a **recall** failure, and
+reranking is not built for that. What it does fix, verified on the same corpus: a tangentially
+related page that had out-ranked a more substantive one by raw fusion score was correctly
+demoted from rank 1 to rank 3 (scored 1/5) while the better page moved to rank 1 (scored 5/5).
+
+Reranking runs only after the gate says "answerable" — spending the extra model call on a
+question about to be refused would be wasted — which means it sits in the critical path before
+the `sources` event, adding roughly 3-5 seconds before the citation panel renders. `RERANK_ENABLED=0`
+trades that latency back for plain RRF order.
+
+One integration detail worth stating: NVIDIA's free nano/nano-a3b models default to an internal
+reasoning pass that OpenRouter meters against `max_tokens`. On the full multi-passage rerank
+prompt this was observed consuming the entire token budget on reasoning alone, returning
+`content: null` with no exception thrown — a silent failure, not a crash. `rerank()` always sends
+`disableReasoning: true` (OpenRouter's `reasoning: { enabled: false }`) to prevent it. On any
+other failure — a parse error, a hallucinated id, a network error — `rerank()` returns `null` and
+`search.ts` falls back to the pre-rerank RRF order; a broken reranker must never become a broken
+assistant.
 
 ## 5. Generation — `src/lib/chat/`
 
@@ -245,7 +280,7 @@ src/components/              chat UI (composer, message, citations, memory note)
 src/lib/db/lance.ts          LanceDB connection, schemas, distance conversion
 src/lib/pdf/                 extract, quality, render
 src/lib/ingest/              pipeline, chunker, vision-ocr
-src/lib/retrieval/           embeddings, bm25, store, search
+src/lib/retrieval/           embeddings, bm25, store, search, reranking
 src/lib/memory/              conversation memory
 src/lib/chat/                prompt, answer
 src/lib/openrouter.ts        streaming + vision client, keep-alive pool

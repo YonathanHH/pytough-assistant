@@ -20,7 +20,8 @@ It answers only from the indexed knowledge base and must show the page behind ev
 - Run: `pnpm dev` → http://localhost:3000
 - Ask from the CLI: `pnpm ask "QUESTION"`, or `pnpm ask --retrieval-only "..."` to inspect
   retrieval without a model call
-- Tune the refusal gate: `pnpm calibrate` (exits non-zero if any query lands on the wrong side)
+- Tune the refusal gate: `pnpm calibrate` (exits non-zero if any query lands on the wrong side;
+  now also exercises the reranker for in-scope queries, so it's slower than before)
 - Inspect or clear memory: `GET`/`DELETE /api/memory` (optional `?sessionId=`)
 - Test: `pnpm test` · Typecheck: `pnpm typecheck` · Production build: `pnpm build`
 
@@ -47,6 +48,20 @@ It answers only from the indexed knowledge base and must show the page behind ev
 - These rules live in `src/lib/chat/prompt.ts` and are pinned by `tests/prompt.test.ts`. Change
   them there, not ad hoc.
 
+## Reranking rules
+- Reranking only reorders chunks already inside the fused candidate pool — it cannot rescue a
+  chunk retrieval never surfaced. Do not describe it as fixing recall; it fixes ranking. See the
+  README's Reranking section for a verified example of each (p.107 = recall miss it can't fix;
+  the prose-vs-signature reorder = ranking problem it does fix).
+- It runs only when the evidence gate already says "answerable" — never spend the extra model
+  call on a question that's about to be refused.
+- The gate itself (`insufficient`) must keep reading only the raw dense/BM25 scores, never the
+  rerank score. Folding reranking into the refusal decision needs its own `pnpm calibrate`-style
+  calibration pass; nothing here does that today.
+- `rerank()` in `src/lib/retrieval/rerank.ts` must return `null`, never throw, on any failure
+  (parse error, network error, empty candidate list, no API key). The caller falls back to plain
+  RRF order — a broken reranker must never become a broken assistant.
+
 ## Memory rules
 - Memory is **context, never evidence**. A recalled exchange is past model output, not a manual
   page. It must never be rendered in the citable `[S1] source="..." page=N` format — one
@@ -68,6 +83,15 @@ It answers only from the indexed knowledge base and must show the page behind ev
 - **pdfjs is v6.** `getDocument()` returns a loading task that owns the worker (`task.destroy()`,
   not `doc.destroy()`), and `page.render()` requires an explicit `canvas: null` when passing a
   bare 2D context.
+- **NVIDIA Nemotron nano/nano-a3b free models default to an internal reasoning pass that
+  OpenRouter meters against `max_tokens`.** On the multi-passage rerank prompt, the reasoning
+  alone was observed exhausting a 1200-token budget and returning `content: null,
+  finish_reason: "length"` — a silent failure with no error to catch, since the request
+  succeeded. Fix: `complete({ ..., disableReasoning: true })`, which sends OpenRouter's
+  `reasoning: { enabled: false }`. `rerank()` always sets this; if you add another call against
+  a nano model, check this first before assuming a truncation is a token-budget problem to solve
+  by raising `maxTokens` — that alone does not fix it, the reasoning pass grows to fill whatever
+  budget it is given.
 - **LanceDB returns cosine *distance*; this project speaks cosine *similarity*.**
   `similarity = 1 - distance`, converted in exactly one place (`toSimilarity` in
   `src/lib/db/lance.ts`). Getting this backwards silently inverts the evidence gate.
@@ -86,3 +110,13 @@ It answers only from the indexed knowledge base and must show the page behind ev
 - `legacy-python/` is the previous Streamlit implementation, kept for reference. Do not extend
   it and do not depend on it.
 - Ask before adding paid APIs, cloud services, or large dependencies.
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+# This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->

@@ -34,6 +34,15 @@ export interface CompletionOptions {
   temperature?: number;
   maxTokens?: number;
   signal?: AbortSignal;
+  /**
+   * Some free models (NVIDIA Nemotron nano/nano-a3b in particular) default to an
+   * internal reasoning pass that OpenRouter meters against `max_tokens` — on a
+   * multi-passage reranking prompt the reasoning alone can exhaust the budget and
+   * leave `content` empty with `finish_reason: "length"`, even though the model
+   * never got to write the answer. `reasoning: { enabled: false }` is OpenRouter's
+   * unified switch for this; harmless to send to a model that has no reasoning mode.
+   */
+  disableReasoning?: boolean;
 }
 
 export class OpenRouterError extends Error {
@@ -143,7 +152,7 @@ async function request(body: unknown, stream: boolean, signal?: AbortSignal): Pr
   throw lastError ?? new OpenRouterError("OpenRouter request failed", 0);
 }
 
-/** Blocking completion. Used by the ingest vision pass. */
+/** Blocking completion. Used by the ingest vision pass and the reranker. */
 export async function complete(options: CompletionOptions): Promise<string> {
   const response = await request(
     {
@@ -151,6 +160,7 @@ export async function complete(options: CompletionOptions): Promise<string> {
       messages: options.messages,
       temperature: options.temperature ?? 0.1,
       max_tokens: options.maxTokens ?? 4096,
+      ...(options.disableReasoning ? { reasoning: { enabled: false } } : {}),
     },
     false,
     options.signal,

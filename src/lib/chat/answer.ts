@@ -47,7 +47,7 @@ export async function* answer(options: AnswerOptions): AsyncGenerator<ChatStream
 
   let retrieval: Awaited<ReturnType<typeof retrieve>>;
   try {
-    retrieval = await retrieve(question || "PyTOUGH");
+    retrieval = await retrieve(question || "PyTOUGH", { signal: options.signal });
   } catch (error) {
     if (error instanceof IndexMissingError) {
       yield { type: "error", message: error.message };

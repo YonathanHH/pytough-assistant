@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetConfigCache } from "@/lib/config";
-import { completeStream } from "@/lib/openrouter";
+import { complete, completeStream } from "@/lib/openrouter";
 
 /**
  * The SSE parser is hand-rolled, so it is the one piece of the OpenRouter client that
@@ -135,5 +135,34 @@ describe("completeStream", () => {
       }
     }).rejects.toThrow(/400/);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("complete", () => {
+  it("omits the reasoning field by default", async () => {
+    const fetchSpy = vi.fn(async (_url: string, _init: RequestInit) =>
+      Response.json({ choices: [{ message: { content: "ok" } }] }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+
+    await complete({ model: "test", messages: [] });
+    const body = JSON.parse(String(fetchSpy.mock.calls[0]![1].body));
+    expect(body).not.toHaveProperty("reasoning");
+  });
+
+  /**
+   * Some NVIDIA nano reasoning models will otherwise spend the whole max_tokens
+   * budget on a hidden reasoning pass and return an empty completion. This is the
+   * documented OpenRouter escape hatch, and complete() must forward it verbatim.
+   */
+  it("sends reasoning:{enabled:false} when disableReasoning is set", async () => {
+    const fetchSpy = vi.fn(async (_url: string, _init: RequestInit) =>
+      Response.json({ choices: [{ message: { content: "ok" } }] }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+
+    await complete({ model: "test", messages: [], disableReasoning: true });
+    const body = JSON.parse(String(fetchSpy.mock.calls[0]![1].body));
+    expect(body.reasoning).toEqual({ enabled: false });
   });
 });
